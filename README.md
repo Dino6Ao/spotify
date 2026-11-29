@@ -14,4 +14,6 @@ Artist N-Z has each 1 song in it.
 
 Total number of all songs gets divided by number of songs from one artist and those are then placed roughly equaly between each other, so song from artist A will be in the playlist every ~20th position (1 000 / 50 = 20), song from Artist C will be there every ~200th position (1 000 / 5 = 200) etc. This way the artist separation in the playlist is maximized.
 
-Songs from artists with 3+ songs are randomized until not matching any of the following criteria: from oldest, from newest, two (if not possible then three; if not possible then four; if not possible then five) songs from one album in a row. Songs from artists with 1 or 2 songs are combined and split into 5 equal "buckets" grouped by release date which are randomized so each consecutive song is at least 2 buckets away mixing old/new songs throughout the playlist.
+Songs from artists with 3+ songs are randomized until not matching any of the following criteria: from oldest, from newest, two (if not possible then three; if not possible then four; if not possible then five) songs from one album in a row.
+
+Songs from artists with 1 or 2 songs are combined and split into 5 equal "buckets" grouped by release date which are randomized so each consecutive song is at least 2 buckets away mixing old/new songs throughout the playlist.
