@@ -2,6 +2,8 @@ import spotipy
 from spotipy.oauth2 import SpotifyOAuth
 from collections import defaultdict
 import requests
+import random
+import csv
 
 # ==========================
 # SPOTIFY APP CREDENTIALS
@@ -59,7 +61,7 @@ def load_all_tracks(playlist_id):
         if t and t.get("id"):
             clean.append(t)
     return clean
-
+    
 # ==========================
 # EXPORT ARTIST TRACK COUNTS
 # ==========================
@@ -100,6 +102,7 @@ def sort_by_release_date(tracks):
     
 def sort_by_popularity(tracks):
     return sorted(tracks, key=lambda t: t.get("popularity", 0))
+
 
 # ==========================
 # RANDOMIZE SINGLE SONGS
@@ -164,71 +167,159 @@ def rebalance_single_artist_tracks(shuffled, rng):
     ordered_tracks = []
     previous_era = None
 
-    def can_finish(counts, previous):
+
+    # 6. Build independently randomized five-era rounds.
+    from itertools import permutations
+
+    # Generate all valid five-era cycles.
+    # Every consecutive era, including the cycle's end-to-start,
+    # must differ by at least 2.
+    cycle_options = [
+        cycle
+        for cycle in permutations(range(5))
+        if all(
+            abs(cycle[i] - cycle[(i + 1) % 5]) >= 2
+            for i in range(5)
+        )
+    ]
+
+    def find_suffix(counts, previous, rng):
         """
-        Check whether the remaining songs can be arranged without
-        repeating the previous era or repeating adjacent eras.
+        Arrange leftover tracks after the complete rounds.
+        Every consecutive era must differ by at least 2.
+        Uses backtracking to find a valid arrangement.
         """
-        n = sum(counts)
+        counts = counts[:]
 
-        if n == 0:
-            return True
+        def search(previous_era):
+            if sum(counts) == 0:
+                return []
 
-        for era, count in enumerate(counts):
-            # The next song cannot belong to the previous era.
-            # Account for that restriction when checking feasibility.
-            if era == previous:
-                limit = n // 2
-            else:
-                limit = (n + 1) // 2
+            candidates = [
+                era
+                for era, count in enumerate(counts)
+                if count > 0
+                and (
+                    previous_era is None
+                    or abs(era - previous_era) >= 2
+                )
+            ]
 
-            if count > limit:
-                return False
+            rng.shuffle(candidates)
 
-        return True
+            for era in candidates:
+                counts[era] -= 1
 
-    # 6. Build a randomized sequence with no consecutive era repeats.
-    while sum(remaining) > 0:
-        valid_eras = []
+                result = search(era)
 
-        for era, count in enumerate(remaining):
-            if count == 0:
-                continue
+                if result is not None:
+                    return [era] + result
 
-            # Never select the same era twice consecutively.
-            if era == previous_era:
-                continue
+                counts[era] += 1
 
-            # Avoid choices that would make a valid finish impossible.
-            test_remaining = remaining[:]
-            test_remaining[era] -= 1
+            return None
 
-            if can_finish(test_remaining, era):
-                valid_eras.append(era)
+        return search(previous)
 
-        # A valid choice should always exist because can_finish()
-        # prevents selections that would make completion impossible.
-        # This is only a defensive check for unexpected situations.
-        if not valid_eras:
-            raise RuntimeError(
-                f"No valid era choice. Remaining: {remaining}, "
-                f"Previous era: {previous_era}"
+    # Number of complete rounds.
+    # Each round consumes exactly one song from every era.
+    full_rounds = min(remaining)
+
+    # Any remaining tracks will be handled separately at the end.
+    suffix_counts = [
+        count - full_rounds
+        for count in remaining
+    ]
+
+    era_sequence = []
+    previous_era = None
+    previous_cycle = None
+    suffix_sequence = []
+
+    # Generate each round independently.
+    for round_index in range(full_rounds):
+
+        # Only cycles whose starting era is sufficiently far
+        # from the previous round's ending era are permitted.
+        valid_cycles = [
+            cycle
+            for cycle in cycle_options
+            if (
+                previous_era is None
+                or abs(cycle[0] - previous_era) >= 2
             )
-
-        # Select from the fullest remaining valid era(s).
-        # Randomize when multiple eras have equal counts.
-        max_remaining = max(remaining[era] for era in valid_eras)
-
-        fullest_eras = [
-            era for era in valid_eras
-            if remaining[era] == max_remaining
         ]
 
-        selected_era = rng.choice(fullest_eras)
+        # On the final complete round, also ensure that the
+        # leftover tracks can be arranged successfully afterward.
+        suffix_by_cycle = {}
 
-        ordered_tracks.append(eras[selected_era].pop())
-        remaining[selected_era] -= 1
-        previous_era = selected_era
+        if round_index == full_rounds - 1:
+            for cycle in valid_cycles:
+                suffix = find_suffix(
+                    suffix_counts,
+                    cycle[-1],
+                    rng
+                )
+
+                if suffix is not None:
+                    suffix_by_cycle[cycle] = suffix
+
+            valid_cycles = list(suffix_by_cycle.keys())
+
+        # Avoid repeating the exact same pattern in consecutive
+        # rounds whenever another valid pattern is available.
+        if len(valid_cycles) > 1 and previous_cycle is not None:
+            different_cycles = [
+                cycle
+                for cycle in valid_cycles
+                if cycle != previous_cycle
+            ]
+
+            if different_cycles:
+                valid_cycles = different_cycles
+
+        if not valid_cycles:
+            raise RuntimeError(
+                f"No valid cycle for round {round_index + 1}. "
+                f"Previous era: {previous_era}, "
+                f"Remaining: {remaining}"
+            )
+
+        # Randomly select a new cycle for this round.
+        selected_cycle = rng.choice(valid_cycles)
+
+        era_sequence.extend(selected_cycle)
+
+        previous_era = selected_cycle[-1]
+        previous_cycle = selected_cycle
+
+        # Remember the valid finishing sequence, if this
+        # was the last complete round.
+        if round_index == full_rounds - 1:
+            suffix_sequence = suffix_by_cycle[selected_cycle]
+
+    # If there were no complete rounds, arrange all songs
+    # directly using the same spacing rule.
+    if full_rounds == 0:
+        suffix_sequence = find_suffix(
+            suffix_counts,
+            None,
+            rng
+        )
+
+        if suffix_sequence is None:
+            raise RuntimeError(
+                f"Could not arrange remaining eras: {remaining}"
+            )
+
+    # Append any leftover tracks.
+    era_sequence.extend(suffix_sequence)
+
+    # Extract the actual songs in the generated era order.
+    for era in era_sequence:
+        ordered_tracks.append(eras[era].pop())
+
 
     # 7. Replace only eligible positions.
     # Tracks by artists with 3+ songs remain in their original positions.
@@ -236,7 +327,7 @@ def rebalance_single_artist_tracks(shuffled, rng):
         shuffled[position] = track
 
     return shuffled
-    
+
 # ==========================
 # PROPORTIONAL ARTIST SEPARATION
 # ==========================
@@ -291,7 +382,7 @@ def artist_separation_final(tracks):
     return result
 
 
-def randomize_tracks(tracks, seed=None, max_attempts=50):
+def randomize_tracks(tracks, seed=None, max_attempts=100):
     from collections import defaultdict
     import random
 
